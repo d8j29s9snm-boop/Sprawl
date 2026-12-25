@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Sprawl - guess the city from above</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif;background:#0f0c29;color:#fff;overscroll-behavior:none}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 10px calc(10px + env(safe-area-inset-bottom));background:#0f0c29;text-align:center}
+.screen[hidden],[hidden]{display:none!important}
+h1,h2,p{margin:0}
+button{border:0;border-radius:99px;padding:13px 22px;min-height:46px;font:800 16px system-ui,sans-serif;background:linear-gradient(#8fe86a,#4fbf35);color:#10330a;cursor:pointer;touch-action:manipulation}
+button.alt{background:#fff;color:#221a52}
+button:disabled{background:#8a86a6;color:#222;cursor:default}
+canvas{display:block;touch-action:none;user-select:none;-webkit-user-select:none}
+.hud{font-weight:800;background:#221a52;padding:8px 16px;border-radius:99px;flex-shrink:0}
+.fill{flex:1;min-height:0;width:100%;position:relative;display:flex;align-items:center;justify-content:center}
+.fill>canvas.full{position:absolute;inset:0;width:100%;height:100%;border-radius:12px}
+.bar{display:flex;gap:10px;justify-content:center;width:100%;flex-shrink:0}
+.bar button{flex:1;max-width:260px}
+.credit{font-size:10px;color:#bdb6e6;flex-shrink:0}
+#city{border:4px solid #7ee05a;border-radius:8px;box-shadow:0 0 24px #7ee05a66;cursor:zoom-in;background:#000}
+#zoomers{position:absolute;right:12px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px}
+#zoomers button{width:46px;padding:0;font-size:24px}
+#world{cursor:crosshair}
+#toast{position:fixed;left:10px;right:10px;top:58px;z-index:5;background:#b3261e;padding:10px;border-radius:8px}
+
+#start{justify-content:safe center;gap:18px;overflow:auto;padding:24px 16px;
+  background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Cpath d='M0 0L100 50M0 50L100 100M50 0L0 100M100 0L50 100' stroke='white' stroke-opacity='.09' stroke-width='2' fill='none'/%3E%3C/svg%3E"),radial-gradient(circle at 50% -10%,#6b4fd8aa,transparent 60%),linear-gradient(160deg,#221a52,#0f0c29 70%);
+  animation:scroll 6s linear infinite}
+@keyframes scroll{to{background-position:0 100px,0 0,0 0}}
+@media(prefers-reduced-motion:reduce){#start{animation:none}}
+#start>*{flex-shrink:0}
+h1{font-size:clamp(56px,12vw,110px);font-style:italic;font-weight:900;letter-spacing:3px;line-height:1;text-shadow:0 6px 0 #4a34a8}
+.card{width:min(440px,100%);background:#ffffff12;border:1px solid #ffffff24;border-radius:22px;padding:20px;display:flex;flex-direction:column;gap:14px}
+select{font:700 16px system-ui,sans-serif;padding:10px;border-radius:12px;margin-left:8px}
+#play{font-size:22px;font-style:italic;letter-spacing:2px}
+table{border-collapse:collapse;width:min(560px,100%)}
+td{padding:8px;border-bottom:1px solid #ffffff33;text-align:left}
+#end{overflow:auto;justify-content:safe center}
+</style>
+</head>
+<body>
+
+<section id="start" class="screen">
+  <h1>SPRAWL</h1>
+  <p><b>Read the streets. Name the city.</b></p>
+  <p>500 major world cities · 5 rounds</p>
+  <div class="card">
+    <label>Time limit <select id="limit"><option value="0">None</option><option value="120">2 minutes</option><option value="60">1 minute</option><option value="30">30 seconds</option></select></label>
+    <button id="play">PLAY</button>
+  </div>
+  <p class="credit">Version 6 · City outlines © OpenStreetMap contributors</p>
+</section>
+
+<section id="recon" class="screen" hidden>
+  <div class="hud"></div>
+  <div class="fill">
+    <canvas id="city" aria-label="Satellite view of the mystery city"></canvas>
+    <div id="zoomers"><button class="alt" id="in" aria-label="Zoom in">+</button><button class="alt" id="out" aria-label="Zoom out">−</button></div>
+  </div>
+  <div class="bar"><button class="alt" id="toSelect">Open selection map</button></div>
+  <div class="credit">Imagery © Esri, Maxar, Earthstar Geographics</div>
+</section>
+
+<section id="select" class="screen" hidden>
+  <div class="hud"></div>
+  <div class="fill"><canvas id="world" class="full" aria-label="World map: tap to place your pin, drag to move"></canvas></div>
+  <div class="bar"><button class="alt" id="toRecon">Back to recon</button><button id="guess" disabled>Place your pin</button></div>
+  <div class="credit">Map © Esri, Maxar, Earthstar Geographics</div>
+</section>
+
+<section id="result" class="screen" hidden>
+  <h2 id="points"></h2>
+  <p id="detail"></p>
+  <div class="fill"><canvas id="answer" class="full"></canvas></div>
+  <div class="bar"><button id="next">Next round</button></div>
+  <div class="credit">Map © Esri and contributors</div>
+</section>
+
+<section id="end" class="screen" hidden>
+  <h2 id="total"></h2>
+  <table id="summary"></table>
+  <button id="again">Play again</button>
+</section>
+
+<div id="toast" role="alert" hidden>Map images are not loading. Check your connection, ad blocker or VPN.</div>
+
+<script>
+const PLACES = [
+ ["Shanghai, China",31.23,121.47],
+ ["Beijing, China",39.91,116.40],
+ ["Chongqing, China",29.56,106.55],
+ ["Guangzhou, China",23.13,113.26],
+ ["Shenzhen, China",22.54,114.06],
+ ["Tianjin, China",39.13,117.20],
+ ["Chengdu, China",30.66,104.07],
+ ["Wuhan, China",30.59,114.31],
+ ["Dongguan, China",23.02,113.75],
+ ["Xi'an, China",34.26,108.94],
+ ["Hangzhou, China",30.25,120.17],
+ ["Foshan, China",23.02,113.12],
+ ["Nanjing, China",32.06,118.80],
+ ["Shenyang, China",41.80,123.43],
+ ["Qingdao, China",36.07,120.38],
+ ["Jinan, China",36.67,116.99],
+ ["Harbin, China",45.76,126.64],
+ ["Zhengzhou, China",34.75,113.63],
+ ["Changsha, China",28.23,112.94],
+ ["Kunming, China",25.04,102.71],
+ ["Dalian, China",38.91,121.61],
+ ["Changchun, China",43.88,125.32],
+ ["Xiamen, China",24.48,118.09],
+ ["Ningbo, China",29.87,121.55],
+ ["Shijiazhuang, China",38.04,114.51],
+ ["Hefei, China",31.82,117.23],
+ ["Taiyuan, China",37.87,112.55],
+ ["Nanning, China",22.82,108.37],
+ ["Fuzhou, China",26.07,119.30],
+ ["Urumqi, China",43.83,87.62],
+ ["Guiyang, China",26.65,106.63],
+ ["Nanchang, China",28.68,115.86],
+ ["Lanzhou, China",36.06,103.83],
+ ["Wuxi, China",31.49,120.31],
+ ["Suzhou, China",31.30,120.62],
+ ["Wenzhou, China",28.00,120.70],
+ ["Shantou, China",23.35,116.68],
+ ["Zibo, China",36.81,118.05],
+ ["Tangshan, China",39.63,118.18],
+ ["Changzhou, China",31.81,119.97],
+ ["Xuzhou, China",34.26,117.28],
+ ["Luoyang, China",34.62,112.45],
+ ["Baotou, China",40.66,109.84],
+ ["Hohhot, China",40.84,111.75],
+ ["Handan, China",36.63,114.54],
+ ["Liuzhou, China",24.33,109.43],
+ ["Haikou, China",20.04,110.34],
+ ["Zhuhai, China",22.27,113.58],
+ ["Zhongshan, China",22.52,113.39],
+ ["Huizhou, China",23.11,114.42],
+ ["Yantai, China",37.46,121.45],
+ ["Weifang, China",36.71,119.16],
+ ["Linyi, China",35.10,118.36],
+ ["Jilin, China",43.84,126.55],
+ ["Anshan, China",41.11,122.99],
+ ["Daqing, China",46.59,125.10],
+ ["Qiqihar, China",47.35,123.99],
+ ["Fushun, China",41.88,123.96],
+ ["Datong, China",40.08,113.30],
+ ["Xining, China",36.62,101.78],
+ ["Yinchuan, China",38.49,106.23],
+ ["Delhi, India",28.65,77.23],
+ ["Mumbai, India",19.07,72.88],
+ ["Bengaluru, India",12.97,77.59],
+ ["Kolkata, India",22.57,88.36],
+ ["Chennai, India",13.08,80.27],
+ ["Hyderabad, India",17.39,78.49],
+ ["Ahmedabad, India",23.02,72.57],
+ ["Pune, India",18.52,73.86],
+ ["Surat, India",21.17,72.83],
+ ["Jaipur, India",26.92,75.82],
+ ["Lucknow, India",26.85,80.95],
+ ["Kanpur, India",26.45,80.33],
+ ["Nagpur, India",21.15,79.09],
+ ["Indore, India",22.72,75.86],
+ ["Thane, India",19.22,72.98],
+ ["Bhopal, India",23.26,77.41],
+ ["Visakhapatnam, India",17.69,83.22],
+ ["Patna, India",25.59,85.14],
+ ["Vadodara, India",22.31,73.18],
+ ["Ghaziabad, India",28.67,77.45],
+ ["Ludhiana, India",30.90,75.86],
+ ["Agra, India",27.18,78.02],
+ ["Nashik, India",20.00,73.79],
+ ["Faridabad, India",28.41,77.31],
+ ["Meerut, India",28.98,77.71],
+ ["Rajkot, India",22.30,70.80],
+ ["Varanasi, India",25.32,82.97],
+ ["Srinagar, India",34.08,74.80],
+ ["Aurangabad, India",19.88,75.34],
+ ["Dhanbad, India",23.80,86.43],
+ ["Amritsar, India",31.63,74.87],
+ ["Prayagraj, India",25.44,81.85],
+ ["Ranchi, India",23.34,85.31],
+ ["Coimbatore, India",11.02,76.96],
+ ["Jabalpur, India",23.18,79.99],
+ ["Gwalior, India",26.22,78.18],
+ ["Vijayawada, India",16.51,80.65],
+ ["Jodhpur, India",26.24,73.02],
+ ["Madurai, India",9.92,78.12],
+ ["Raipur, India",21.25,81.63],
+ ["Kota, India",25.21,75.86],
+ ["Guwahati, India",26.14,91.74],
+ ["Chandigarh, India",30.73,76.78],
+ ["Solapur, India",17.66,75.91],
+ ["Mysuru, India",12.30,76.64],
+ ["Tiruchirappalli, India",10.80,78.69],
+ ["Bareilly, India",28.37,79.42],
+ ["Karachi, Pakistan",24.86,67.01],
+ ["Lahore, Pakistan",31.55,74.34],
+ ["Faisalabad, Pakistan",31.42,73.08],
+ ["Rawalpindi, Pakistan",33.60,73.05],
+ ["Gujranwala, Pakistan",32.16,74.19],
+ ["Peshawar, Pakistan",34.01,71.55],
+ ["Multan, Pakistan",30.20,71.47],
+ ["Hyderabad, Pakistan",25.39,68.37],
+ ["Islamabad, Pakistan",33.69,73.05],
+ ["Dhaka, Bangladesh",23.76,90.39],
+ ["Chittagong, Bangladesh",22.34,91.83],
+ ["Khulna, Bangladesh",22.82,89.55],
+ ["Rajshahi, Bangladesh",24.37,88.60],
+ ["Jakarta, Indonesia",-6.20,106.83],
+ ["Surabaya, Indonesia",-7.26,112.75],
+ ["Bandung, Indonesia",-6.92,107.61],
+ ["Medan, Indonesia",3.59,98.67],
+ ["Semarang, Indonesia",-6.99,110.42],
+ ["Makassar, Indonesia",-5.15,119.41],
+ ["Palembang, Indonesia",-2.99,104.76],
+ ["Tangerang, Indonesia",-6.18,106.63],
+ ["Depok, Indonesia",-6.40,106.82],
+ ["Bekasi, Indonesia",-6.24,106.99],
+ ["Batam, Indonesia",1.13,104.05],
+ ["Pekanbaru, Indonesia",0.51,101.45],
+ ["Bogor, Indonesia",-6.60,106.80],
+ ["Bandar Lampung, Indonesia",-5.43,105.26],
+ ["Padang, Indonesia",-0.95,100.35],
+ ["Tokyo, Japan",35.69,139.75],
+ ["Yokohama, Japan",35.45,139.64],
+ ["Osaka, Japan",34.69,135.50],
+ ["Nagoya, Japan",35.17,136.91],
+ ["Sapporo, Japan",43.06,141.35],
+ ["Fukuoka, Japan",33.59,130.40],
+ ["Kobe, Japan",34.69,135.20],
+ ["Kawasaki, Japan",35.53,139.70],
+ ["Kyoto, Japan",35.01,135.77],
+ ["Saitama, Japan",35.86,139.65],
+ ["Hiroshima, Japan",34.39,132.46],
+ ["Sendai, Japan",38.27,140.87],
+ ["Kitakyushu, Japan",33.88,130.88],
+ ["Chiba, Japan",35.61,140.11],
+ ["Seoul, South Korea",37.57,126.98],
+ ["Busan, South Korea",35.18,129.08],
+ ["Incheon, South Korea",37.46,126.71],
+ ["Daegu, South Korea",35.87,128.60],
+ ["Daejeon, South Korea",36.35,127.38],
+ ["Gwangju, South Korea",35.16,126.85],
+ ["Suwon, South Korea",37.26,127.03],
+ ["Ulsan, South Korea",35.54,129.31],
+ ["Pyongyang, North Korea",39.02,125.75],
+ ["Taipei, Taiwan",25.04,121.56],
+ ["Kaohsiung, Taiwan",22.62,120.30],
+ ["Taichung, Taiwan",24.14,120.68],
+ ["Hong Kong, Hong Kong SAR",22.28,114.16],
+ ["Ulaanbaatar, Mongolia",47.92,106.92],
+ ["Quezon City, Philippines",14.65,121.05],
+ ["Manila, Philippines",14.60,120.98],
+ ["Davao, Philippines",7.07,125.61],
+ ["Caloocan, Philippines",14.65,120.97],
+ ["Cebu City, Philippines",10.32,123.89],
+ ["Ho Chi Minh City, Vietnam",10.78,106.70],
+ ["Hanoi, Vietnam",21.03,105.85],
+ ["Haiphong, Vietnam",20.86,106.68],
+ ["Da Nang, Vietnam",16.07,108.22],
+ ["Can Tho, Vietnam",10.03,105.78],
+ ["Bangkok, Thailand",13.75,100.50],
+ ["Yangon, Myanmar",16.80,96.16],
+ ["Mandalay, Myanmar",21.98,96.09],
+ ["Phnom Penh, Cambodia",11.56,104.92],
+ ["Vientiane, Laos",17.97,102.60],
+ ["Kuala Lumpur, Malaysia",3.15,101.71],
+ ["Johor Bahru, Malaysia",1.46,103.76],
+ ["George Town, Malaysia",5.41,100.33],
+ ["Singapore, Singapore",1.29,103.85],
+ ["Kathmandu, Nepal",27.71,85.32],
+ ["Colombo, Sri Lanka",6.93,79.85],
+ ["Kabul, Afghanistan",34.53,69.17],
+ ["Kandahar, Afghanistan",31.62,65.71],
+ ["Herat, Afghanistan",34.35,62.20],
+ ["Tehran, Iran",35.69,51.39],
+ ["Mashhad, Iran",36.30,59.61],
+ ["Isfahan, Iran",32.65,51.67],
+ ["Karaj, Iran",35.84,50.97],
+ ["Shiraz, Iran",29.61,52.54],
+ ["Tabriz, Iran",38.08,46.29],
+ ["Qom, Iran",34.64,50.88],
+ ["Ahvaz, Iran",31.32,48.67],
+ ["Kermanshah, Iran",34.31,47.07],
+ ["Urmia, Iran",37.55,45.08],
+ ["Rasht, Iran",37.28,49.58],
+ ["Kerman, Iran",30.28,57.08],
+ ["Baghdad, Iraq",33.31,44.37],
+ ["Basra, Iraq",30.51,47.78],
+ ["Mosul, Iraq",36.34,43.13],
+ ["Erbil, Iraq",36.19,44.01],
+ ["Sulaymaniyah, Iraq",35.56,45.44],
+ ["Najaf, Iraq",32.00,44.34],
+ ["Riyadh, Saudi Arabia",24.69,46.72],
+ ["Jeddah, Saudi Arabia",21.49,39.19],
+ ["Mecca, Saudi Arabia",21.42,39.83],
+ ["Medina, Saudi Arabia",24.47,39.61],
+ ["Sanaa, Yemen",15.35,44.21],
+ ["Aden, Yemen",12.79,45.02],
+ ["Damascus, Syria",33.51,36.29],
+ ["Aleppo, Syria",36.20,37.16],
+ ["Amman, Jordan",31.95,35.93],
+ ["Beirut, Lebanon",33.89,35.50],
+ ["Jerusalem, Israel",31.78,35.22],
+ ["Gaza, Palestine",31.50,34.47],
+ ["Dubai, UAE",25.20,55.27],
+ ["Abu Dhabi, UAE",24.47,54.37],
+ ["Doha, Qatar",25.29,51.53],
+ ["Kuwait City, Kuwait",29.37,47.98],
+ ["Muscat, Oman",23.59,58.41],
+ ["Manama, Bahrain",26.23,50.59],
+ ["Istanbul, Turkey",41.01,28.97],
+ ["Ankara, Turkey",39.93,32.86],
+ ["Izmir, Turkey",38.42,27.14],
+ ["Bursa, Turkey",40.18,29.07],
+ ["Adana, Turkey",37.00,35.32],
+ ["Gaziantep, Turkey",37.07,37.38],
+ ["Konya, Turkey",37.87,32.49],
+ ["Antalya, Turkey",36.89,30.71],
+ ["Kayseri, Turkey",38.73,35.49],
+ ["Mersin, Turkey",36.80,34.63],
+ ["Tashkent, Uzbekistan",41.31,69.28],
+ ["Samarkand, Uzbekistan",39.65,66.96],
+ ["Almaty, Kazakhstan",43.24,76.95],
+ ["Astana, Kazakhstan",51.13,71.43],
+ ["Bishkek, Kyrgyzstan",42.87,74.59],
+ ["Dushanbe, Tajikistan",38.56,68.79],
+ ["Ashgabat, Turkmenistan",37.95,58.38],
+ ["Baku, Azerbaijan",40.38,49.85],
+ ["Yerevan, Armenia",40.18,44.51],
+ ["Tbilisi, Georgia",41.69,44.80],
+ ["Moscow, Russia",55.75,37.62],
+ ["Saint Petersburg, Russia",59.94,30.31],
+ ["Novosibirsk, Russia",55.03,82.92],
+ ["Yekaterinburg, Russia",56.84,60.60],
+ ["Kazan, Russia",55.79,49.12],
+ ["Nizhny Novgorod, Russia",56.33,44.00],
+ ["Chelyabinsk, Russia",55.16,61.40],
+ ["Samara, Russia",53.20,50.15],
+ ["Omsk, Russia",54.99,73.37],
+ ["Rostov-on-Don, Russia",47.23,39.72],
+ ["Ufa, Russia",54.73,55.96],
+ ["Krasnoyarsk, Russia",56.01,92.87],
+ ["Voronezh, Russia",51.67,39.21],
+ ["Perm, Russia",58.01,56.25],
+ ["Volgograd, Russia",48.71,44.51],
+ ["Krasnodar, Russia",45.04,38.98],
+ ["Saratov, Russia",51.53,46.03],
+ ["Tyumen, Russia",57.15,65.53],
+ ["Tolyatti, Russia",53.51,49.42],
+ ["Izhevsk, Russia",56.85,53.20],
+ ["Barnaul, Russia",53.35,83.78],
+ ["Kyiv, Ukraine",50.45,30.52],
+ ["Kharkiv, Ukraine",49.99,36.23],
+ ["Odesa, Ukraine",46.48,30.73],
+ ["Dnipro, Ukraine",48.46,35.04],
+ ["Lviv, Ukraine",49.84,24.03],
+ ["Minsk, Belarus",53.90,27.57],
+ ["Warsaw, Poland",52.23,21.01],
+ ["Krakow, Poland",50.06,19.94],
+ ["Lodz, Poland",51.76,19.46],
+ ["Wroclaw, Poland",51.11,17.03],
+ ["Berlin, Germany",52.52,13.40],
+ ["Hamburg, Germany",53.55,9.99],
+ ["Munich, Germany",48.14,11.58],
+ ["Cologne, Germany",50.94,6.96],
+ ["Frankfurt, Germany",50.11,8.68],
+ ["Stuttgart, Germany",48.78,9.18],
+ ["Dusseldorf, Germany",51.23,6.78],
+ ["Leipzig, Germany",51.34,12.37],
+ ["Dortmund, Germany",51.51,7.47],
+ ["Essen, Germany",51.46,7.01],
+ ["Bremen, Germany",53.08,8.80],
+ ["Paris, France",48.86,2.35],
+ ["Marseille, France",43.30,5.37],
+ ["Lyon, France",45.76,4.84],
+ ["London, United Kingdom",51.51,-0.13],
+ ["Birmingham, United Kingdom",52.48,-1.90],
+ ["Glasgow, United Kingdom",55.86,-4.25],
+ ["Liverpool, United Kingdom",53.41,-2.98],
+ ["Leeds, United Kingdom",53.80,-1.55],
+ ["Dublin, Ireland",53.35,-6.26],
+ ["Madrid, Spain",40.42,-3.70],
+ ["Barcelona, Spain",41.39,2.17],
+ ["Valencia, Spain",39.47,-0.38],
+ ["Seville, Spain",37.39,-5.99],
+ ["Zaragoza, Spain",41.65,-0.88],
+ ["Lisbon, Portugal",38.71,-9.14],
+ ["Rome, Italy",41.89,12.49],
+ ["Milan, Italy",45.46,9.19],
+ ["Naples, Italy",40.85,14.27],
+ ["Turin, Italy",45.07,7.69],
+ ["Palermo, Italy",38.12,13.36],
+ ["Amsterdam, Netherlands",52.37,4.90],
+ ["Brussels, Belgium",50.85,4.35],
+ ["Vienna, Austria",48.21,16.37],
+ ["Zurich, Switzerland",47.37,8.54],
+ ["Prague, Czechia",50.09,14.42],
+ ["Budapest, Hungary",47.50,19.04],
+ ["Bucharest, Romania",44.43,26.10],
+ ["Sofia, Bulgaria",42.70,23.32],
+ ["Belgrade, Serbia",44.80,20.47],
+ ["Zagreb, Croatia",45.81,15.98],
+ ["Athens, Greece",37.98,23.73],
+ ["Stockholm, Sweden",59.33,18.07],
+ ["Oslo, Norway",59.91,10.75],
+ ["Copenhagen, Denmark",55.68,12.57],
+ ["Helsinki, Finland",60.17,24.94],
+ ["Riga, Latvia",56.95,24.11],
+ ["Vilnius, Lithuania",54.69,25.28],
+ ["Tallinn, Estonia",59.44,24.75],
+ ["Cairo, Egypt",30.04,31.24],
+ ["Alexandria, Egypt",31.20,29.92],
+ ["Giza, Egypt",30.01,31.21],
+ ["Port Said, Egypt",31.26,32.30],
+ ["Lagos, Nigeria",6.45,3.39],
+ ["Kano, Nigeria",12.00,8.52],
+ ["Ibadan, Nigeria",7.38,3.90],
+ ["Abuja, Nigeria",9.06,7.49],
+ ["Port Harcourt, Nigeria",4.78,7.01],
+ ["Benin City, Nigeria",6.34,5.62],
+ ["Kaduna, Nigeria",10.52,7.44],
+ ["Maiduguri, Nigeria",11.85,13.16],
+ ["Zaria, Nigeria",11.09,7.72],
+ ["Aba, Nigeria",5.11,7.37],
+ ["Jos, Nigeria",9.92,8.89],
+ ["Kinshasa, DR Congo",-4.32,15.31],
+ ["Lubumbashi, DR Congo",-11.66,27.48],
+ ["Mbuji-Mayi, DR Congo",-6.14,23.59],
+ ["Kananga, DR Congo",-5.90,22.42],
+ ["Kisangani, DR Congo",0.52,25.20],
+ ["Johannesburg, South Africa",-26.20,28.05],
+ ["Cape Town, South Africa",-33.92,18.42],
+ ["Durban, South Africa",-29.86,31.03],
+ ["Pretoria, South Africa",-25.75,28.19],
+ ["Gqeberha, South Africa",-33.96,25.60],
+ ["Addis Ababa, Ethiopia",9.02,38.75],
+ ["Nairobi, Kenya",-1.29,36.82],
+ ["Dar es Salaam, Tanzania",-6.82,39.28],
+ ["Mwanza, Tanzania",-2.52,32.90],
+ ["Kampala, Uganda",0.32,32.58],
+ ["Kigali, Rwanda",-1.95,30.06],
+ ["Bujumbura, Burundi",-3.38,29.36],
+ ["Khartoum, Sudan",15.50,32.56],
+ ["Mogadishu, Somalia",2.04,45.34],
+ ["Luanda, Angola",-8.84,13.23],
+ ["Huambo, Angola",-12.78,15.74],
+ ["Accra, Ghana",5.56,-0.20],
+ ["Abidjan, Ivory Coast",5.32,-4.02],
+ ["Dakar, Senegal",14.69,-17.45],
+ ["Bamako, Mali",12.64,-8.00],
+ ["Ouagadougou, Burkina Faso",12.37,-1.52],
+ ["Niamey, Niger",13.51,2.11],
+ ["N'Djamena, Chad",12.11,15.04],
+ ["Douala, Cameroon",4.05,9.70],
+ ["Conakry, Guinea",9.54,-13.68],
+ ["Freetown, Sierra Leone",8.48,-13.23],
+ ["Monrovia, Liberia",6.30,-10.80],
+ ["Lome, Togo",6.13,1.22],
+ ["Cotonou, Benin",6.37,2.43],
+ ["Brazzaville, Republic of the Congo",-4.27,15.28],
+ ["Libreville, Gabon",0.39,9.45],
+ ["Bangui, Central African Republic",4.36,18.56],
+ ["Maputo, Mozambique",-25.97,32.57],
+ ["Matola, Mozambique",-25.96,32.46],
+ ["Nampula, Mozambique",-15.12,39.27],
+ ["Lusaka, Zambia",-15.42,28.28],
+ ["Harare, Zimbabwe",-17.83,31.05],
+ ["Lilongwe, Malawi",-13.96,33.79],
+ ["Antananarivo, Madagascar",-18.88,47.51],
+ ["Casablanca, Morocco",33.59,-7.62],
+ ["Fez, Morocco",34.03,-5.00],
+ ["Tangier, Morocco",35.77,-5.80],
+ ["Marrakesh, Morocco",31.63,-7.99],
+ ["Rabat, Morocco",34.02,-6.84],
+ ["Algiers, Algeria",36.75,3.06],
+ ["Oran, Algeria",35.70,-0.63],
+ ["Tunis, Tunisia",36.81,10.18],
+ ["Tripoli, Libya",32.89,13.19],
+ ["Nouakchott, Mauritania",18.08,-15.98],
+ ["Asmara, Eritrea",15.34,38.93],
+ ["Juba, South Sudan",4.85,31.58],
+ ["New York, USA",40.71,-74.01],
+ ["Los Angeles, USA",34.05,-118.25],
+ ["Chicago, USA",41.88,-87.63],
+ ["Houston, USA",29.76,-95.37],
+ ["Phoenix, USA",33.45,-112.07],
+ ["Philadelphia, USA",39.95,-75.17],
+ ["San Antonio, USA",29.42,-98.49],
+ ["San Diego, USA",32.72,-117.16],
+ ["Dallas, USA",32.78,-96.80],
+ ["Jacksonville, USA",30.33,-81.66],
+ ["Austin, USA",30.27,-97.74],
+ ["Fort Worth, USA",32.75,-97.33],
+ ["San Jose, USA",37.34,-121.89],
+ ["Columbus, USA",39.96,-83.00],
+ ["Charlotte, USA",35.23,-80.84],
+ ["Indianapolis, USA",39.77,-86.16],
+ ["San Francisco, USA",37.78,-122.42],
+ ["Seattle, USA",47.61,-122.34],
+ ["Denver, USA",39.74,-104.99],
+ ["Washington, USA",38.90,-77.04],
+ ["Toronto, Canada",43.65,-79.38],
+ ["Montreal, Canada",45.50,-73.57],
+ ["Calgary, Canada",51.05,-114.07],
+ ["Ottawa, Canada",45.42,-75.70],
+ ["Edmonton, Canada",53.54,-113.49],
+ ["Mexico City, Mexico",19.43,-99.13],
+ ["Tijuana, Mexico",32.52,-117.03],
+ ["Ecatepec, Mexico",19.60,-99.05],
+ ["Leon, Mexico",21.12,-101.68],
+ ["Puebla, Mexico",19.04,-98.20],
+ ["Ciudad Juarez, Mexico",31.74,-106.49],
+ ["Guadalajara, Mexico",20.68,-103.35],
+ ["Zapopan, Mexico",20.72,-103.39],
+ ["Monterrey, Mexico",25.67,-100.31],
+ ["Merida, Mexico",20.97,-89.62],
+ ["Chihuahua, Mexico",28.63,-106.09],
+ ["San Luis Potosi, Mexico",22.15,-100.98],
+ ["Aguascalientes, Mexico",21.88,-102.29],
+ ["Hermosillo, Mexico",29.07,-110.96],
+ ["Saltillo, Mexico",25.42,-101.00],
+ ["Mexicali, Mexico",32.66,-115.47],
+ ["Guatemala City, Guatemala",14.63,-90.51],
+ ["Tegucigalpa, Honduras",14.07,-87.19],
+ ["San Salvador, El Salvador",13.69,-89.22],
+ ["Managua, Nicaragua",12.14,-86.25],
+ ["San Jose, Costa Rica",9.93,-84.08],
+ ["Panama City, Panama",8.98,-79.52],
+ ["Havana, Cuba",23.13,-82.38],
+ ["Santo Domingo, Dominican Republic",18.47,-69.89],
+ ["Port-au-Prince, Haiti",18.54,-72.34],
+ ["San Juan, Puerto Rico",18.47,-66.11],
+ ["Kingston, Jamaica",17.97,-76.79],
+ ["Bogota, Colombia",4.60,-74.08],
+ ["Medellin, Colombia",6.25,-75.56],
+ ["Cali, Colombia",3.45,-76.53],
+ ["Barranquilla, Colombia",10.97,-74.80],
+ ["Cartagena, Colombia",10.42,-75.55],
+ ["Caracas, Venezuela",10.49,-66.88],
+ ["Maracaibo, Venezuela",10.65,-71.64],
+ ["Valencia, Venezuela",10.16,-68.00],
+ ["Barquisimeto, Venezuela",10.07,-69.32],
+ ["Maracay, Venezuela",10.25,-67.60],
+ ["Guayaquil, Ecuador",-2.19,-79.89],
+ ["Lima, Peru",-12.05,-77.04],
+ ["Arequipa, Peru",-16.40,-71.54],
+ ["Trujillo, Peru",-8.11,-79.03],
+ ["Santa Cruz de la Sierra, Bolivia",-17.78,-63.18],
+ ["El Alto, Bolivia",-16.50,-68.16],
+ ["La Paz, Bolivia",-16.50,-68.13],
+ ["Santiago, Chile",-33.45,-70.67],
+ ["Antofagasta, Chile",-23.65,-70.40],
+ ["Buenos Aires, Argentina",-34.60,-58.38],
+ ["Cordoba, Argentina",-31.42,-64.18],
+ ["Rosario, Argentina",-32.95,-60.64],
+ ["Mendoza, Argentina",-32.89,-68.84],
+ ["La Plata, Argentina",-34.92,-57.95],
+ ["Tucuman, Argentina",-26.82,-65.22],
+ ["Montevideo, Uruguay",-34.91,-56.19],
+ ["Asuncion, Paraguay",-25.28,-57.64],
+ ["Sao Paulo, Brazil",-23.55,-46.63],
+ ["Rio de Janeiro, Brazil",-22.91,-43.18],
+ ["Brasilia, Brazil",-15.79,-47.88],
+ ["Fortaleza, Brazil",-3.73,-38.52],
+ ["Salvador, Brazil",-12.97,-38.50],
+ ["Belo Horizonte, Brazil",-19.92,-43.94],
+ ["Manaus, Brazil",-3.13,-60.02],
+ ["Curitiba, Brazil",-25.43,-49.27],
+ ["Recife, Brazil",-8.06,-34.88],
+ ["Goiania, Brazil",-16.68,-49.25],
+ ["Porto Alegre, Brazil",-30.03,-51.23],
+ ["Belem, Brazil",-1.45,-48.49],
+ ["Guarulhos, Brazil",-23.46,-46.53],
+ ["Campinas, Brazil",-22.91,-47.06],
+ ["Sao Luis, Brazil",-2.53,-44.30],
+ ["Maceio, Brazil",-9.67,-35.74],
+ ["Campo Grande, Brazil",-20.47,-54.62],
+ ["Natal, Brazil",-5.79,-35.21],
+ ["Teresina, Brazil",-5.09,-42.80],
+ ["Joao Pessoa, Brazil",-7.12,-34.86],
+ ["Santos, Brazil",-23.96,-46.33],
+ ["Sydney, Australia",-33.87,151.21],
+ ["Melbourne, Australia",-37.81,144.96],
+ ["Brisbane, Australia",-27.47,153.03],
+ ["Perth, Australia",-31.95,115.86],
+ ["Auckland, New Zealand",-36.85,174.76]
+];
+const ROUNDS = 5;
+const $ = id => document.getElementById(id);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/* ---------- map maths: the whole world is a 1 x 1 square (Web Mercator) ---------- */
+const toX = lng => (lng + 180) / 360;
+const toY = lat => (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2;
+
+/* ---------- tiles ---------- */
+const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
+const IMAGERY = "World_Imagery", LABELS = "Reference/World_Boundaries_and_Places", STREETS = "World_Street_Map";
+const cache = new Map();
+let failures = 0;
+
+function tile(layer, z, x, y) {
+  const url = `${ESRI}${layer}/MapServer/tile/${z}/${y}/${x}`;
+  let img = cache.get(url);
+  if (!img) {
+    img = new Image();
+    img.onload = () => { failures = 0; $("toast").hidden = true; redraw(); };
+    img.onerror = () => { cache.delete(url); if (++failures > 5) $("toast").hidden = false; };
+    img.src = url;
+    cache.set(url, img);
+  }
+  return img.complete && img.naturalWidth ? img : null;
+}
+
+// Match the canvas to its on-screen size and return a drawing context
+function prepare(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return {ctx, w, h};
+}
+
+// Draw layers for a camera: centre (cx, cy) in world units, scale = pixels per world width
+function drawMap(ctx, w, h, cam, layers) {
+  const z = clamp(Math.round(Math.log2(cam.scale / 256)), 0, 18);
+  const n = 2 ** z, size = cam.scale / n;
+  const left = cam.cx - w / 2 / cam.scale, top = cam.cy - h / 2 / cam.scale;
+  for (const layer of layers) {
+    for (let tx = Math.floor(left * n); tx * size < (left * cam.scale) + w; tx++) {
+      for (let ty = Math.max(0, Math.floor(top * n)); ty < n && ty * size < (top * cam.scale) + h; ty++) {
+        const dx = tx * size - left * cam.scale, dy = ty * size - top * cam.scale;
+        const wx = ((tx % n) + n) % n;
+        const img = tile(layer, z, wx, ty);
+        if (img) { ctx.drawImage(img, dx, dy, size + .5, size + .5); continue; }
+        // while loading, stretch part of a lower-zoom tile that we already have
+        for (let up = 1; up <= Math.min(z, 5); up++) {
+          const f = 2 ** up;
+          const old = cache.get(`${ESRI}${layer}/MapServer/tile/${z-up}/${Math.floor(ty/f)}/${Math.floor(wx/f)}`);
+          if (old && old.complete && old.naturalWidth) {
+            ctx.drawImage(old, (wx % f) * 256 / f, (ty % f) * 256 / f, 256 / f, 256 / f, dx, dy, size + .5, size + .5);
+            break;
+          }
+        }
+      }
+    }
+  }
+}
+
+/* ---------- game state ---------- */
+let game = null, round = null, screen = "start", queued = false, ticker;
+
+function show(name) {
+  screen = name;
+  for (const s of ["start","recon","select","result","end"]) $(s).hidden = s !== name;
+  sizeCity();
+  redraw();
+}
+
+function redraw() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    if (screen === "recon" && round.city) drawCity();
+    if (screen === "select") drawWorld();
+    if (screen === "result") drawAnswer();
+  });
+}
+
+/* ---------- recon: zoom only, never outside the city square ---------- */
+function sizeCity() {
+  if (screen !== "recon") return;
+  const box = $("city").parentElement;
+  const side = Math.floor(Math.min(box.clientWidth, box.clientHeight));
+  $("city").style.width = $("city").style.height = side + "px";
+}
+
+// city = {x, y, half} in world units.  cam = {zoom (1 = whole city), x, y}
+function clampCam() {
+  const {city, cam} = round;
+  const inner = $("city").clientWidth;
+  const max = Math.max(1, 256 * 2 ** 18 * 2 * city.half / inner);   // deepest imagery level
+  cam.zoom = clamp(cam.zoom, 1, max);
+  const room = city.half * (1 - 1 / cam.zoom);
+  cam.x = clamp(cam.x, city.x - room, city.x + room);
+  cam.y = clamp(cam.y, city.y - room, city.y + room);
+}
+
+// zoom while keeping the point (px, py) of the view still
+function zoomAt(px, py, factor) {
+  if (!round || !round.city) return;
+  const {city, cam} = round, size = $("city").clientWidth;
+  const scale = () => size / (2 * city.half) * cam.zoom;
+  const wx = cam.x + (px - size / 2) / scale(), wy = cam.y + (py - size / 2) / scale();
+  cam.zoom *= factor;
+  clampCam();
+  cam.x = wx - (px - size / 2) / scale();
+  cam.y = wy - (py - size / 2) / scale();
+  clampCam();
+  redraw();
+}
+
+function drawCity() {
+  const {ctx, w, h} = prepare($("city"));
+  if (!w) return;
+  clampCam();
+  drawMap(ctx, w, h, {cx: round.cam.x, cy: round.cam.y, scale: w / (2 * round.city.half) * round.cam.zoom}, [IMAGERY]);
+}
+
+const inside = (el, e) => { const r = el.getBoundingClientRect(); return [e.clientX - r.left - el.clientLeft, e.clientY - r.top - el.clientTop]; };
+
+$("city").addEventListener("wheel", e => {
+  e.preventDefault();
+  zoomAt(...inside($("city"), e), Math.exp(-clamp(e.deltaY * (e.deltaMode ? 30 : 1), -200, 200) / 300));
+}, {passive:false});
+$("city").addEventListener("dblclick", e => zoomAt(...inside($("city"), e), 2));
+
+// pinch: the point first pinched stays put, so two fingers cannot pan
+const fingers = new Map();
+let pinch = null, lastTap = 0;
+const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0]-b[0], a[1]-b[1]); };
+$("city").addEventListener("pointerdown", e => {
+  $("city").setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, inside($("city"), e));
+  if (fingers.size === 2) {
+    const [a, b] = [...fingers.values()];
+    pinch = {x:(a[0]+b[0])/2, y:(a[1]+b[1])/2, d:spread()};
+  }
+});
+$("city").addEventListener("pointermove", e => {
+  if (!fingers.has(e.pointerId)) return;
+  fingers.set(e.pointerId, inside($("city"), e));
+  if (pinch && fingers.size === 2) {
+    const d = spread();
+    if (d && pinch.d) zoomAt(pinch.x, pinch.y, d / pinch.d);
+    pinch.d = d;
+  }
+});
+for (const type of ["pointerup","pointercancel"])
+  $("city").addEventListener(type, e => { fingers.delete(e.pointerId); if (fingers.size < 2) pinch = null; });
+const centre = () => $("city").clientWidth / 2;
+$("in").onclick = () => zoomAt(centre(), centre(), 2);
+$("out").onclick = () => zoomAt(centre(), centre(), .5);
+
+/* ---------- selection map: drag to move, tap to pin, no zoom ---------- */
+function worldScale(w, h) { return Math.max(1024, w, h); }
+
+function clampWorld(h, scale) {
+  const c = round.world, half = h / 2 / scale;
+  c.x = ((c.x % 1) + 1) % 1;
+  c.y = clamp(c.y, half, 1 - half);
+}
+
+function dot(ctx, x, y, color) {
+  ctx.beginPath(); ctx.arc(x, y, 9, 0, 7);
+  ctx.fillStyle = color; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = "#fff"; ctx.stroke();
+}
+
+function drawWorld() {
+  const {ctx, w, h} = prepare($("world"));
+  const scale = worldScale(w, h);
+  clampWorld(h, scale);
+  const c = round.world;
+  drawMap(ctx, w, h, {cx:c.x, cy:c.y, scale}, [IMAGERY, LABELS]);
+  if (round.pin) {
+    let dx = toX(round.pin[1]) - c.x;
+    dx -= Math.round(dx);   // nearest copy of the world
+    dot(ctx, w/2 + dx * scale, h/2 + (toY(round.pin[0]) - c.y) * scale, "#e5484d");
+  }
+}
+
+let drag = null;
+$("world").addEventListener("pointerdown", e => {
+  if (drag) return;
+  $("world").setPointerCapture(e.pointerId);
+  drag = {id:e.pointerId, x:e.clientX, y:e.clientY, cx:round.world.x, cy:round.world.y, moved:false};
+});
+$("world").addEventListener("pointermove", e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.hypot(dx, dy) > 8) drag.moved = true;
+  if (!drag.moved) return;
+  const scale = worldScale($("world").clientWidth, $("world").clientHeight);
+  round.world.x = drag.cx - dx / scale;
+  round.world.y = drag.cy - dy / scale;
+  redraw();
+});
+$("world").addEventListener("pointerup", e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (!drag.moved) {
+    const el = $("world"), [px, py] = inside(el, e), scale = worldScale(el.clientWidth, el.clientHeight);
+    const x = round.world.x + (px - el.clientWidth/2) / scale;
+    const y = clamp(round.world.y + (py - el.clientHeight/2) / scale, 0, 1);
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2*y))) * 180 / Math.PI;
+    round.pin = [lat, (((x % 1) + 1) % 1) * 360 - 180];
+    $("guess").disabled = false;
+    $("guess").textContent = "Guess";
+    redraw();
+  }
+  drag = null;
+});
+$("world").addEventListener("pointercancel", () => drag = null);
+$("world").addEventListener("wheel", e => e.preventDefault(), {passive:false});
+
+/* ---------- city limits ---------- */
+function distanceKm(a, b) {
+  const r = Math.PI / 180;
+  const h = Math.sin((b[0]-a[0])*r/2)**2 + Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin((b[1]-a[1])*r/2)**2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// Returns the square {x, y, half}. Side is kept between 8 and 50 km; 20 km if lookup fails.
+async function cityLimits([name, lat, lng]) {
+  let sideKm = 20, mid = [lat, lng];
+  try {
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 4000);
+    const res = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&featureType=settlement&q=" + encodeURIComponent(name), {signal:abort.signal});
+    const [hit] = await res.json();
+    if (hit && distanceKm([+hit.lat, +hit.lon], [lat, lng]) < 60) {
+      const [s, n, w, e] = hit.boundingbox.map(Number);
+      const km = Math.max((n - s) * 111.32, (e - w) * 111.32 * Math.cos(lat * Math.PI / 180));
+      const boxMid = [(s + n) / 2, (w + e) / 2];
+      if (km > 0) sideKm = clamp(km, 8, 50);
+      // oversized or lopsided regions stay centred on downtown
+      if (km <= 50 && distanceKm(boxMid, mid) < 25) mid = boxMid;
+    }
+  } catch (err) { /* keep the default square */ }
+  return {x: toX(mid[1]), y: toY(mid[0]), half: sideKm / (40075 * Math.cos(mid[0] * Math.PI / 180)) / 2};
+}
+
+/* ---------- rounds ---------- */
+function startGame() {
+  const picks = new Set();
+  while (picks.size < ROUNDS) picks.add(Math.floor(Math.random() * PLACES.length));
+  game = {places:[...picks].map(i => PLACES[i]), n:0, results:[], limit:+$("limit").value};
+  startRound();
+}
+
+async function startRound() {
+  const mine = round = {place:game.places[game.n], city:null, pin:null, world:{x:.5, y:.42}, done:false, deadline:0};
+  clearInterval(ticker);
+  $("guess").disabled = true;
+  $("guess").textContent = "Place your pin";
+  const c = $("city").getContext("2d");
+  c.clearRect(0, 0, $("city").width, $("city").height);
+  hud("Finding a city…");
+  show("recon");
+  const city = await cityLimits(mine.place);
+  if (round !== mine) return;
+  mine.city = city;
+  mine.cam = {zoom:1, x:city.x, y:city.y};
+  if (game.limit) mine.deadline = Date.now() + game.limit * 1000;
+  ticker = setInterval(tick, 250);
+  tick();
+  redraw();
+}
+
+const total = () => game.results.reduce((s, r) => s + r.points, 0);
+const hud = text => document.querySelectorAll(".hud").forEach(el => el.textContent = text);
+
+function tick() {
+  let text = `Round ${game.n+1}/${ROUNDS} · ${total().toLocaleString()} pts`;
+  if (round.deadline) {
+    const left = Math.max(0, Math.ceil((round.deadline - Date.now()) / 1000));
+    text += ` · ${left}s`;
+    if (!left) return finishRound();
+  }
+  hud(text);
+}
+
+const fmtKm = km => Math.round(km).toLocaleString() + " km";
+
+function finishRound() {
+  if (round.done || !round.city) return;
+  round.done = true;
+  clearInterval(ticker);
+  drag = null;
+  const [name, lat, lng] = round.place;
+  const km = round.pin ? distanceKm(round.pin, [lat, lng]) : null;
+  const points = km === null ? 0 : km <= 10 ? 5000 : Math.round(5000 * Math.exp(-(km - 10) / 2000));
+  game.results.push({name, km, points});
+  $("points").textContent = `${points.toLocaleString()} points`;
+  $("detail").textContent = km === null ? `Time's up. It was ${name}.` : `${name}. You were ${fmtKm(km)} away.`;
+  $("next").textContent = game.n === ROUNDS - 1 ? "See final score" : "Next round";
+  show("result");
+}
+
+function drawAnswer() {
+  const {ctx, w, h} = prepare($("answer"));
+  const [, lat, lng] = round.place;
+  const ax = toX(lng), ay = toY(lat);
+  let px = ax, py = ay;
+  if (round.pin) {
+    px = toX(round.pin[1]); py = toY(round.pin[0]);
+    px -= Math.round(px - ax);   // draw the short way round the globe
+  }
+  const fit = Math.min((w - 60) / Math.abs(px - ax), (h - 60) / Math.abs(py - ay));
+  const scale = clamp(fit, Math.max(256, h), 256 * 2 ** 10);
+  const cx = (ax + px) / 2, cy = clamp((ay + py) / 2, h/2/scale, 1 - h/2/scale);
+  drawMap(ctx, w, h, {cx, cy, scale}, [STREETS]);
+  const at = (x, y) => [w/2 + (x - cx) * scale, h/2 + (y - cy) * scale];
+  if (round.pin) {
+    ctx.beginPath(); ctx.setLineDash([7, 7]); ctx.moveTo(...at(px, py)); ctx.lineTo(...at(ax, ay));
+    ctx.lineWidth = 3; ctx.strokeStyle = "#111"; ctx.stroke(); ctx.setLineDash([]);
+    dot(ctx, ...at(px, py), "#e5484d");
+  }
+  dot(ctx, ...at(ax, ay), "#2ec27e");
+}
+
+function showEnd() {
+  $("total").textContent = `Final score: ${total().toLocaleString()} / ${(ROUNDS*5000).toLocaleString()}`;
+  $("summary").replaceChildren(...game.results.map(r => {
+    const tr = document.createElement("tr");
+    for (const v of [r.name, r.km === null ? "No guess" : fmtKm(r.km), r.points.toLocaleString()])
+      tr.insertCell().textContent = v;
+    return tr;
+  }));
+  show("end");
+}
+
+$("play").onclick = startGame;
+$("again").onclick = () => show("start");
+$("toSelect").onclick = () => show("select");
+$("toRecon").onclick = () => show("recon");
+$("guess").onclick = finishRound;
+$("next").onclick = () => { if (++game.n < ROUNDS) startRound(); else showEnd(); };
+window.addEventListener("resize", () => { sizeCity(); redraw(); });
+</script>
+</body>
+</html>
